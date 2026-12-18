@@ -1,0 +1,1 @@
+{"dependencies": {"http-proxy": "^1.18.1", "pg": "^8.13.0", "ws": "^8.18.0"}, "name": "repdoc-brave-browser", "private": true, "version": "1.0.0"}
