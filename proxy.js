@@ -84,6 +84,19 @@ async function windowInfo() {
   return { page, browserWs: version.webSocketDebuggerUrl, windowId: result.windowId || null, bounds: result.bounds || null };
 }
 
+// Actual X framebuffer size (KasmVNC remote-resizes it to the viewer).
+// CDP 'maximized' does not stick under XFCE here (window stayed
+// 1076x800 in a 1076x1832 framebuffer), so size the window explicitly
+// to the framebuffer instead.
+function fbSize() {
+  return new Promise(resolve => {
+    execFile('xrandr', ['--display', ':1'], { timeout: 3000 }, (err, stdout) => {
+      const m = !err && String(stdout).match(/current (\d+) x (\d+)/);
+      resolve(m ? { width: Number(m[1]), height: Number(m[2]) } : null);
+    });
+  });
+}
+
 async function setView(mode) {
   const mobile = mode === 'mobile';
   currentView = mode;
@@ -104,15 +117,13 @@ async function setView(mode) {
   ])];
   await cdpSend(page.webSocketDebuggerUrl, calls);
   if (browserWs && windowId) {
-    // Normal bounds first (un-minimize / sane fallback size), then
-    // maximize so the window fills the whole framebuffer, whatever
-    // size KasmVNC remote-resized it to for this viewer.
+    const fb = await fbSize();
+    const width = fb ? fb.width : (mobile ? 412 : 1280);
+    const height = fb ? fb.height : (mobile ? 915 : 800);
     await cdpSend(browserWs, [
       ['Browser.setWindowBounds', {
-        windowId,
-        bounds: { left: 0, top: 0, width: mobile ? 412 : 1280, height: mobile ? 915 : 800, windowState: 'normal' },
+        windowId, bounds: { left: 0, top: 0, width, height, windowState: 'normal' },
       }],
-      ['Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } }],
     ]);
   }
   fs.writeFileSync('/data/view-mode', mode);
@@ -239,7 +250,7 @@ setInterval(() => {
     console.log('idle: Brave frozen (SIGSTOP)');
     backup.backup('idle');
   }
-}, 60 * 1000);
+}, 15 * 1000);
 
 const server = http.createServer(async (req, res) => {
   const [url, qs] = req.url.split('?');
@@ -253,10 +264,11 @@ const server = http.createServer(async (req, res) => {
     // maximized to fill the framebuffer after a view switch.
     let win = null;
     try { win = (await windowInfo()).bounds; } catch {}
+    const fb = await fbSize();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       ok: true, browser: 'brave', boot: read('/data/boot-count', '?'),
-      cdp: CDP_TOKEN ? 'token' : 'closed', view: currentView, window: win,
+      cdp: CDP_TOKEN ? 'token' : 'closed', view: currentView, window: win, fb,
       sleeping, vncClients, profileDefault: fs.existsSync('/data/profile/Default'),
       persistence: { ...persistence, ...backup.status() },
     }));
@@ -374,11 +386,12 @@ server.listen(PORT, () => console.log('front door on', PORT));
 setInterval(async () => {
   if (vncClients === 0 || sleeping) return;
   try {
-    const { bounds } = await windowInfo();
-    if (bounds && bounds.windowState === 'maximized') return;
+    const [{ bounds }, fb] = await Promise.all([windowInfo(), fbSize()]);
+    if (bounds && fb && bounds.width === fb.width && bounds.height === fb.height) return;
+    if (bounds && !fb && bounds.windowState === 'maximized') return;
     await setView(currentView);
   } catch {}
-}, 60 * 1000);
+}, 15 * 1000);
 
 setTimeout(() => backup.backup('boot'), 60000);
 setInterval(() => { if (!sleeping) backup.backup('interval'); }, 5 * 60 * 1000);
