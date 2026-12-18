@@ -53,11 +53,20 @@ function cdpSend(wsUrl, calls) {
   });
 }
 
+// Current view survives in memory + a view cookie. /data/view-mode is lost
+// on redeploy, and a still-valid session cookie bypasses the login form,
+// so defaulting to desktop there forced a 1280x800 window into the phone's
+// portrait framebuffer: tiny window, huge black bars. Default is mobile
+// (owner is phone-first); an explicit Desktop choice is remembered.
+let currentView = read('/data/view-mode', 'mobile') === 'desktop' ? 'desktop' : 'mobile';
+
 async function setView(mode) {
   const mobile = mode === 'mobile';
-  // Do NOT shrink the X framebuffer for mobile: KasmVNC resizes it to the
-  // viewer anyway, and a 430x932 fb left the Brave window off-screen /
-  // black. Mobile view = small Brave window + mobile UA/touch only.
+  currentView = mode;
+  // Do NOT shrink the X framebuffer for mobile: KasmVNC remote-resizes it
+  // to the viewer (portrait on a phone). The Brave window must MAXIMIZE to
+  // fill that framebuffer; a fixed 430x932 / 1280x800 window left it tiny
+  // in a sea of black. Mobile layout comes from device-metrics emulation.
   const list = await new Promise((resolve, reject) => {
     http.get('http://127.0.0.1:9222/json/list', res => {
       let d = ''; res.on('data', c => d += c);
@@ -79,9 +88,16 @@ async function setView(mode) {
     const [win] = await cdpSend(page.webSocketDebuggerUrl,
       [['Browser.getWindowForTarget', { targetId: page.id }]]);
     if (win && win.result && win.result.windowId) {
+      const wid = win.result.windowId;
+      // Normal bounds first (un-minimize / sane fallback size), then
+      // maximize so the window fills the whole framebuffer, whatever
+      // size KasmVNC remote-resized it to for this viewer.
       calls.push(['Browser.setWindowBounds', {
-        windowId: win.result.windowId,
-        bounds: { left: 0, top: 0, width: mobile ? 430 : 1280, height: mobile ? 932 : 800, windowState: 'normal' },
+        windowId: wid,
+        bounds: { left: 0, top: 0, width: mobile ? 412 : 1280, height: mobile ? 915 : 800, windowState: 'normal' },
+      }]);
+      calls.push(['Browser.setWindowBounds', {
+        windowId: wid, bounds: { windowState: 'maximized' },
       }]);
     }
   } catch {}
@@ -131,6 +147,12 @@ function authorized(req) {
   const decoded = Buffer.from(h.slice(6), 'base64').toString();
   return safeEqual(decoded.slice(decoded.indexOf(':') + 1), VNC_PASSWORD);
 }
+
+// KasmVNC client settings via URL: resize=remote makes the server
+// framebuffer follow the viewer's window (portrait fullscreen on a
+// phone) instead of local-scaling a fixed desktop into black bars.
+// touch_mode=gesture enables pinch zoom / pan on the canvas.
+const VIEWER_URL = '/?autoconnect=true&resize=remote&touch_mode=gesture';
 
 const esc = s => String(s).replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -214,10 +236,29 @@ const server = http.createServer(async (req, res) => {
   if (url === '/healthz') {
     let persistence = {};
     try { persistence = JSON.parse(fs.readFileSync('/data/persistence.json', 'utf8')); } catch {}
+    // Window size/state only (no page data): verifies the window really
+    // maximized to fill the framebuffer after a view switch.
+    let win = null;
+    try {
+      const list = await new Promise((resolve, reject) => {
+        const r = http.get('http://127.0.0.1:9222/json/list', resp => {
+          let d = ''; resp.on('data', c => d += c);
+          resp.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
+        });
+        r.setTimeout(3000, () => r.destroy(new Error('cdp list timeout')));
+        r.on('error', reject);
+      });
+      const page = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (page) {
+        const [w] = await cdpSend(page.webSocketDebuggerUrl,
+          [['Browser.getWindowForTarget', { targetId: page.id }]]);
+        if (w && w.result) win = w.result.bounds || null;
+      }
+    } catch {}
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       ok: true, browser: 'brave', boot: read('/data/boot-count', '?'),
-      cdp: CDP_TOKEN ? 'token' : 'closed', view: read('/data/view-mode', 'desktop'),
+      cdp: CDP_TOKEN ? 'token' : 'closed', view: currentView, window: win,
       sleeping, vncClients, profileDefault: fs.existsSync('/data/profile/Default'),
       persistence: { ...persistence, ...backup.status() },
     }));
@@ -245,8 +286,11 @@ const server = http.createServer(async (req, res) => {
       const view = form.get('view') === 'desktop' ? 'desktop' : 'mobile';
       try { await setView(view); } catch (e) { console.log('setView failed:', e.message); }
       res.writeHead(302, {
-        Location: '/',
-        'Set-Cookie': `session=${sessionToken()}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; Secure; SameSite=Lax`,
+        Location: VIEWER_URL,
+        'Set-Cookie': [
+          `session=${sessionToken()}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; Secure; SameSite=Lax`,
+          `view=${view}; Path=/; Max-Age=${SESSION_MS / 1000}; Secure; SameSite=Lax`,
+        ],
       });
       res.end();
     });
@@ -278,11 +322,28 @@ const server = http.createServer(async (req, res) => {
     res.end(CHOOSE_PAGE);
     return;
   }
-  if ((url === '/' || url === '/index.html') && qs) {
-    const view = new URLSearchParams(qs).get('view');
+  if (url === '/' || url === '/index.html') {
+    const params = new URLSearchParams(qs || '');
+    const view = params.get('view');
     if (view === 'mobile' || view === 'desktop') {
       try { await setView(view); } catch (e) { console.log('setView failed:', e.message); }
-      res.writeHead(302, { Location: '/' });
+      res.writeHead(302, {
+        Location: VIEWER_URL,
+        'Set-Cookie': `view=${view}; Path=/; Max-Age=${SESSION_MS / 1000}; Secure; SameSite=Lax`,
+      });
+      res.end();
+      return;
+    }
+    // Session-cookie bypass (no login form): restore the remembered view
+    // instead of whatever the last redeploy left behind.
+    const cookieView = cookieValue(req, 'view');
+    if ((cookieView === 'mobile' || cookieView === 'desktop') && cookieView !== currentView) {
+      try { await setView(cookieView); } catch (e) { console.log('setView failed:', e.message); }
+    }
+    // Force remote-resize fullscreen even if the client stored a
+    // local-scaling preference earlier.
+    if (params.get('resize') !== 'remote') {
+      res.writeHead(302, { Location: VIEWER_URL });
       res.end();
       return;
     }
@@ -309,10 +370,25 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, () => console.log('front door on', PORT));
 
 // Watchdog: if a viewer is connected but Brave's window ended up
-// minimized/off-screen (black screen), pull it back into view.
+// minimized/off-screen/not maximized (black screen, tiny window), pull
+// it back to fullscreen. Skip when already maximized to avoid a
+// once-a-minute resize flicker.
 setInterval(async () => {
   if (vncClients === 0 || sleeping) return;
-  try { await setView(read('/data/view-mode', 'desktop')); } catch {}
+  try {
+    const list = await new Promise((resolve, reject) => {
+      http.get('http://127.0.0.1:9222/json/list', res => {
+        let d = ''; res.on('data', c => d += c);
+        res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
+      }).on('error', reject);
+    });
+    const page = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!page) return;
+    const [w] = await cdpSend(page.webSocketDebuggerUrl,
+      [['Browser.getWindowForTarget', { targetId: page.id }]]);
+    if (w && w.result && w.result.bounds && w.result.bounds.windowState === 'maximized') return;
+    await setView(currentView);
+  } catch {}
 }, 60 * 1000);
 
 setTimeout(() => backup.backup('boot'), 60000);
