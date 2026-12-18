@@ -1,8 +1,6 @@
 FROM kasmweb/brave:1.18.0
 
 USER root
-# Kasm base ships Node 12; our code/pg need newer. Official Node 20 binary.
-COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       nodejs npm fonts-noto-core fonts-noto-color-emoji \
@@ -15,6 +13,9 @@ RUN npm install --omit=dev --no-audit --no-fund \
     && chmod +x start.sh \
     && mkdir -p /data/profile /data/downloads /data/uploads \
     && chown -R 1000:1000 /data /app
+
+# Kasm base ships Node 12; our code/pg need newer. Official Node 20 binary.
+COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 
 USER 1000
 ENV HOME=/home/kasm-user \
