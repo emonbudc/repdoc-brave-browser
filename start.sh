@@ -4,7 +4,7 @@ mkdir -p /data/profile /data/downloads /data/uploads
 
 # Restore Brave profile from PostgreSQL backup (FlyNode has no persistent
 # volume) and record the persistent boot count. Before Brave starts.
-node /app/restore.js || true
+ls -ld /data /data/profile; node /app/restore.js || true; echo "boot-count: $(cat /data/boot-count 2>/dev/null || echo MISSING)"
 
 # KasmVNC gets a random internal password each boot; the owner never sees
 # it. The front-door login form (VNC_PASSWORD env) is the only login, and

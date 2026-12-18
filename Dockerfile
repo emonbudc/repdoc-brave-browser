@@ -17,7 +17,7 @@ RUN npm install --omit=dev --no-audit --no-fund \
 USER 1000
 ENV HOME=/home/kasm-user \
     PROFILE_DIR=/data/profile \
-    START_PULSEAUDIO=0 \
+    START_PULSEAUDIO=0 KASM_SVC_AUDIO=0 \
     APP_ARGS="--start-maximized --no-sandbox --disable-dev-shm-usage --disable-gpu --user-data-dir=/data/profile --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --no-first-run --no-default-browser-check --force-prefers-reduced-motion --disable-smooth-scrolling --disable-threaded-animation --disable-threaded-scrolling --num-raster-threads=1 --renderer-process-limit=2 --process-per-site --disable-background-networking --disable-component-update --disable-domain-reliability --no-pings --metrics-recording-only --disable-features=Translate,MediaRouter,OptimizationHints,BraveRewards,BraveWallet"
 EXPOSE 6080
 ENTRYPOINT ["./start.sh"]

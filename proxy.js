@@ -217,7 +217,7 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       ok: true, browser: 'brave', boot: read('/data/boot-count', '?'),
       cdp: CDP_TOKEN ? 'token' : 'closed', view: read('/data/view-mode', 'desktop'),
-      sleeping, vncClients,
+      sleeping, vncClients, profileDefault: fs.existsSync('/data/profile/Default'),
       persistence: { ...persistence, ...backup.status() },
     }));
     return;
