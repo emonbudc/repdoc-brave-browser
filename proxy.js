@@ -55,8 +55,9 @@ function cdpSend(wsUrl, calls) {
 
 async function setView(mode) {
   const mobile = mode === 'mobile';
-  await new Promise(r => execFile('xrandr', ['--fb', mobile ? '430x932' : '1280x800'],
-    { env: { ...process.env, DISPLAY: ':1' } }, () => r()));
+  // Do NOT shrink the X framebuffer for mobile: KasmVNC resizes it to the
+  // viewer anyway, and a 430x932 fb left the Brave window off-screen /
+  // black. Mobile view = small Brave window + mobile UA/touch only.
   const list = await new Promise((resolve, reject) => {
     http.get('http://127.0.0.1:9222/json/list', res => {
       let d = ''; res.on('data', c => d += c);
@@ -65,8 +66,8 @@ async function setView(mode) {
   });
   const page = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
   if (!page) throw new Error('no page target');
-  const calls = [['Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }], ...(mobile ? [
-    ['Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true }],
+  const calls = [['Page.bringToFront', {}], ['Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }], ...(mobile ? [
+    ['Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 1, mobile: true }],
     ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }],
     ['Network.setUserAgentOverride', { userAgent: MOBILE_UA }],
   ] : [
@@ -306,6 +307,13 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(PORT, () => console.log('front door on', PORT));
+
+// Watchdog: if a viewer is connected but Brave's window ended up
+// minimized/off-screen (black screen), pull it back into view.
+setInterval(async () => {
+  if (vncClients === 0 || sleeping) return;
+  try { await setView(read('/data/view-mode', 'desktop')); } catch {}
+}, 60 * 1000);
 
 setTimeout(() => backup.backup('boot'), 60000);
 setInterval(() => { if (!sleeping) backup.backup('interval'); }, 5 * 60 * 1000);
