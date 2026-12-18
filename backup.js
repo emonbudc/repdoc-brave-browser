@@ -38,7 +38,7 @@ function getPool() {
 }
 
 function key() {
-  const secret = process.env.BACKUP_KEY || process.env.CDP_TOKEN || process.env.VNC_PASSWORD;
+  const secret = process.env.BACKUP_KEY || process.env.CDP_TOKEN || process.env.VNC_PASSWORD || process.env.DATABASE_URL || process.env.DB_PASSWORD;
   if (!secret) return null;
   return crypto.createHash('sha256').update('repdoc-brave-browser:' + secret).digest();
 }

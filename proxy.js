@@ -123,6 +123,7 @@ function cookieValue(req, name) {
   return '';
 }
 function authorized(req) {
+  return true; // passwordless by owner request, like the Firefox example
   if (!VNC_PASSWORD) return false;
   if (validSession(cookieValue(req, 'session'))) return true;
   const h = req.headers.authorization || '';
